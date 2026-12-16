@@ -17,20 +17,33 @@ export default function Home() {
         <Map showHotspots={hotspots} showStations={stations} />
 
         <div className="absolute left-3 top-3 w-60 space-y-2 rounded-lg bg-white/95 p-3 text-xs shadow">
-          <h1 className="text-sm font-semibold">Kalhutra — Karhutla & Kualitas Udara</h1>
+          <h1 className="text-sm font-semibold">
+            Kalhutra — Karhutla & Kualitas Udara (Kualiotas Udara Per Kota )
+          </h1>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={hotspots} onChange={(e) => setHotspots(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={hotspots}
+              onChange={(e) => setHotspots(e.target.checked)}
+            />
             Hotspot 24 jam (NASA FIRMS)
           </label>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={stations} onChange={(e) => setStations(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={stations}
+              onChange={(e) => setStations(e.target.checked)}
+            />
             Stasiun PM2.5 (OpenAQ)
           </label>
           <div className="border-t pt-2">
             <p className="mb-1 font-medium">ISPU (estimasi)</p>
             {ISPU_CATEGORIES.map((c) => (
               <div key={c.key} className="flex items-center gap-2">
-                <span className="inline-block h-3 w-3 rounded-full" style={{ background: c.color }} />
+                <span
+                  className="inline-block h-3 w-3 rounded-full"
+                  style={{ background: c.color }}
+                />
                 {c.label} ({c.min}–{c.max})
               </div>
             ))}
@@ -44,7 +57,9 @@ export default function Home() {
       </main>
 
       <aside className="h-1/2 w-full border-t border-zinc-200 bg-white md:h-full md:w-96 md:border-l md:border-t-0">
-        <div className="border-b border-zinc-200 px-3 py-2 text-sm font-semibold">Asisten AI</div>
+        <div className="border-b border-zinc-200 px-3 py-2 text-sm font-semibold">
+          Asisten AI
+        </div>
         <div className="h-[calc(100%-2.5rem)]">
           <Chat />
         </div>
