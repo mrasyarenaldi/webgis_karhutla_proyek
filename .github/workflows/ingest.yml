@@ -1,0 +1,14 @@
+# Penjadwal ingest data (gratis). Isi secret repo: APP_URL, CRON_SECRET.
+name: ingest
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hotspot (FIRMS)
+        run: curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${{ secrets.APP_URL }}/api/cron/hotspots"
+      - name: Kualitas udara (OpenAQ)
+        run: curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${{ secrets.APP_URL }}/api/cron/air"

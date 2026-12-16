@@ -1,0 +1,59 @@
+import { anthropic } from "@ai-sdk/anthropic";
+import {
+  convertToModelMessages,
+  createUIMessageStreamResponse,
+  isStepCount,
+  streamText,
+  tool,
+  toUIMessageStream,
+  type UIMessage,
+} from "ai";
+import { z } from "zod";
+import { getAreaSummary } from "@/lib/data";
+import { categoryByKey, ISPU_CATEGORIES } from "@/lib/ispu";
+
+const SYSTEM = `Kamu adalah asisten platform pemantauan karhutla dan kualitas udara di Indonesia.
+Aturan:
+- Jawab dalam Bahasa Indonesia yang sederhana dan mudah dipahami masyarakat awam.
+- SEMUA angka (jumlah hotspot, PM2.5, ISPU) harus berasal dari hasil tool. Jangan menebak atau memakai pengetahuan sendiri.
+- Jika tool mengembalikan data kosong, katakan "belum ada data untuk wilayah/periode itu" — jangan mengarang.
+- Selalu sebut sumber (hotspot: NASA FIRMS VIIRS; kualitas udara: OpenAQ, ISPU adalah estimasi dari PM2.5) dan jendela waktunya.
+- Hotspot adalah titik anomali panas dari satelit, bukan kepastian kebakaran. Jelaskan ini bila relevan.
+- Saran kesehatan hanya dari tool get_health_advice, tambahkan bahwa ini panduan umum, bukan diagnosis medis.
+- Jika pertanyaan di luar topik karhutla/kualitas udara, tolak dengan sopan.`;
+
+export async function POST(req: Request) {
+  const { messages }: { messages: UIMessage[] } = await req.json();
+
+  const result = streamText({
+    model: anthropic("claude-sonnet-5-5"),
+    system: SYSTEM,
+    messages: await convertToModelMessages(messages),
+    stopWhen: isStepCount(5),
+    tools: {
+      get_area_summary: tool({
+        description:
+          "Ringkasan hotspot dan kualitas udara (PM2.5/ISPU) terbaru untuk satu provinsi atau kabupaten/kota di Indonesia.",
+        inputSchema: z.object({
+          area: z.string().describe("Nama provinsi atau kabupaten/kota, mis. 'Kalimantan Tengah' atau 'Palangka Raya'"),
+          hours: z.number().int().min(1).max(168).default(24).describe("Jendela waktu hotspot dalam jam"),
+        }),
+        execute: async ({ area, hours }) => getAreaSummary(area, hours),
+      }),
+      get_health_advice: tool({
+        description: "Rekomendasi kesehatan baku untuk satu kategori ISPU.",
+        inputSchema: z.object({
+          category: z
+            .enum(ISPU_CATEGORIES.map((c) => c.label) as [string, ...string[]])
+            .describe("Kategori ISPU"),
+        }),
+        execute: async ({ category }) => {
+          const c = categoryByKey(category);
+          return c ? { category: c.label, range: `${c.min}-${c.max}`, advice: c.advice } : { error: "kategori tidak dikenal" };
+        },
+      }),
+    },
+  });
+
+  return createUIMessageStreamResponse({ stream: toUIMessageStream({ stream: result.stream }) });
+}
