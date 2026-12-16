@@ -7,6 +7,9 @@ import { ISPU_CATEGORIES, categoryByKey, ispuCategory } from "@/lib/ispu";
 
 type Props = { showHotspots: boolean; showStations: boolean };
 
+// Worker disajikan dari /public (disalin oleh predev/prebuild): bundler Turbopack gagal memuat worker bawaan.
+maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
+
 const REFRESH_MS = 5 * 60 * 1000;
 const esc = (s: unknown) => String(s ?? "-").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
