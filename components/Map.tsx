@@ -12,6 +12,7 @@ type Props = {
   showHotspots: boolean;
   showStations: boolean;
   showBoundaries: boolean;
+  showWind: boolean;
   hours: number;
   flyTo: FlyTarget | null;
   onSelectStation: (s: StationRef) => void;
@@ -23,12 +24,12 @@ maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
 const REFRESH_MS = 5 * 60 * 1000;
 const esc = (s: unknown) => String(s ?? "-").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export default function Map({ showHotspots, showStations, showBoundaries, hours, flyTo, onSelectStation }: Props) {
+export default function Map({ showHotspots, showStations, showBoundaries, showWind, hours, flyTo, onSelectStation }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const hoursRef = useRef(hours);
   const reloadRef = useRef<() => Promise<void>>(async () => {});
-  const visRef = useRef({ hotspots: showHotspots, stations: showStations, admin: showBoundaries });
+  const visRef = useRef({ hotspots: showHotspots, stations: showStations, admin: showBoundaries, wind: showWind });
   const applyVis = useRef<() => void>(() => {});
   const selectRef = useRef(onSelectStation);
   useEffect(() => {
@@ -64,6 +65,10 @@ export default function Map({ showHotspots, showStations, showBoundaries, hours,
       ]);
       (map.getSource("hotspots") as maplibregl.GeoJSONSource | undefined)?.setData(h);
       (map.getSource("stations") as maplibregl.GeoJSONSource | undefined)?.setData(s);
+      fetch("/api/wind")
+        .then((r) => r.json())
+        .then((w) => w.features && (map.getSource("wind") as maplibregl.GeoJSONSource | undefined)?.setData(w))
+        .catch(console.error);
     };
 
     reloadRef.current = load;
@@ -78,6 +83,20 @@ export default function Map({ showHotspots, showStations, showBoundaries, hours,
       map.addSource("hotspots", { type: "geojson", data: empty });
       map.addSource("stations", { type: "geojson", data: empty });
       map.addSource("admin", { type: "geojson", data: empty });
+      map.addSource("wind", { type: "geojson", data: empty });
+
+      // Ikon panah (menunjuk ke utara; diputar sesuai arah tujuan angin)
+      const c = document.createElement("canvas");
+      c.width = c.height = 48;
+      const g = c.getContext("2d")!;
+      g.fillStyle = "#1d4ed8";
+      g.strokeStyle = "#fff";
+      g.lineWidth = 3;
+      g.beginPath();
+      g.moveTo(24, 3); g.lineTo(38, 40); g.lineTo(24, 31); g.lineTo(10, 40); g.closePath();
+      g.stroke();
+      g.fill();
+      map.addImage("wind-arrow", g.getImageData(0, 0, 48, 48));
 
       map.addLayer({
         id: "admin",
@@ -90,6 +109,21 @@ export default function Map({ showHotspots, showStations, showBoundaries, hours,
         .then((r) => r.json())
         .then((d) => (map.getSource("admin") as maplibregl.GeoJSONSource | undefined)?.setData(d))
         .catch(console.error);
+
+      map.addLayer({
+        id: "wind",
+        type: "symbol",
+        source: "wind",
+        layout: {
+          visibility: "none",
+          "icon-image": "wind-arrow",
+          "icon-rotate": ["get", "bearing"],
+          "icon-rotation-alignment": "map",
+          "icon-allow-overlap": true,
+          "icon-size": ["interpolate", ["linear"], ["get", "speed"], 0, 0.3, 10, 0.75],
+        },
+        paint: { "icon-opacity": 0.8 },
+      });
 
       map.addLayer({
         id: "hotspots",
@@ -155,6 +189,9 @@ export default function Map({ showHotspots, showStations, showBoundaries, hours,
              PM2.5: <strong>${esc(p.pm25)}</strong> µg/m³<br/>
              ISPU (estimasi): <strong>${esc(p.ispu)}</strong> — ${esc(cat.label)}<br/>
              <small>${esc(cat.advice)}</small><br/>
+             Hotspot 24 jam: <strong>${esc(p.hotspots_50km)}</strong> dalam 50 km, <strong>${esc(p.hotspots_100km)}</strong> dalam 100 km${
+               p.nearest_hotspot_km == null ? "" : ` (terdekat ${esc(p.nearest_hotspot_km)} km)`
+             }<br/>
              <small>Diukur: ${esc(new Date(String(p.measured_at)).toLocaleString("id-ID"))}</small><br/>
              <button type="button" data-trend style="margin-top:6px;padding:2px 8px;border:1px solid #2563eb;border-radius:4px;color:#2563eb">Lihat tren PM2.5</button>`,
           )
@@ -165,7 +202,20 @@ export default function Map({ showHotspots, showStations, showBoundaries, hours,
           ?.addEventListener("click", () => selectRef.current({ id: Number(p.id), name: String(p.name) }));
       });
 
-      for (const id of ["hotspots", "stations"]) {
+      map.on("click", "wind", (e) => {
+        const p = e.features?.[0]?.properties as Record<string, unknown> | undefined;
+        if (!p) return;
+        new maplibregl.Popup()
+          .setLngLat(e.lngLat)
+          .setHTML(
+            `<strong>Angin permukaan</strong><br/>Kecepatan: ${esc(Number(p.speed).toFixed(1))} m/s<br/>
+             Dari arah: ${esc(Math.round(Number(p.from)))}° (panah menunjuk ke arah tujuan)<br/>
+             <small>Sumber: Open-Meteo</small>`,
+          )
+          .addTo(map);
+      });
+
+      for (const id of ["hotspots", "stations", "wind"]) {
         map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
         map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
       }
@@ -182,9 +232,9 @@ export default function Map({ showHotspots, showStations, showBoundaries, hours,
   }, []);
 
   useEffect(() => {
-    visRef.current = { hotspots: showHotspots, stations: showStations, admin: showBoundaries };
+    visRef.current = { hotspots: showHotspots, stations: showStations, admin: showBoundaries, wind: showWind };
     applyVis.current();
-  }, [showHotspots, showStations, showBoundaries]);
+  }, [showHotspots, showStations, showBoundaries, showWind]);
 
   useEffect(() => {
     hoursRef.current = hours;

@@ -12,9 +12,13 @@ Dibuat sebagai prototipe untuk karya tulis ilmiah: fitur sengaja minimum, tapi c
 | Nama kabupaten/provinsi tiap titik | "Peta tanpa rincian wilayah" | trigger `fill_region` di PostGIS |
 | Popup angka pasti (PM2.5, ISPU, FRP, waktu) | "Tidak ada nilai pasti" | `components/Map.tsx` |
 | Ringkasan dampak/rekomendasi kesehatan berbasis aturan | "Tidak ada ringkasan dampak" | `lib/ispu.ts` |
-| Chatbot AI dengan tool-calling ke database | "Informasi sulit dipahami" | `app/api/chat/route.ts` |
+| Chatbot AI dengan tool-calling ke database (peta otomatis terbang ke wilayah yang ditanya) | "Informasi sulit dipahami" | `app/api/chat/route.ts`, `lib/geocode.ts` |
+| Hotspot di sekitar stasiun (50/100 km, jarak terdekat) | Hubungan hotspot ↔ kualitas udara | `lib/data.ts` |
+| Arah angin permukaan (Open-Meteo) | Arah sebaran asap | `app/api/wind`, `components/Map.tsx` |
+| Prediksi PM2.5 24 jam + backtest vs baseline | Prediksi | `lib/forecast.ts`, `app/api/forecast` |
+| Grafik tren PM2.5, filter periode hotspot, pencarian lokasi, batas provinsi | Riwayat & navigasi | `components/{TrendChart,SearchBox}.tsx` |
 
-Ditunda (tulis sebagai pengembangan lanjutan di paper): model prediksi sendiri, dispersi asap (HYSPLIT), notifikasi WhatsApp/Telegram.
+Ditunda (tulis sebagai pengembangan lanjutan di paper): model prediksi lanjutan (LightGBM/LSTM dengan fitur angin & cuaca), dispersi asap (HYSPLIT), notifikasi WhatsApp/Telegram.
 
 ## Stack
 
@@ -50,7 +54,24 @@ Browser → /api/chat → Gemini → tool → Supabase (area_summary)
 6. Deploy ke Vercel (isi env yang sama), lalu di repo GitHub isi secret `APP_URL` dan `CRON_SECRET`
    agar `.github/workflows/ingest.yml` menjalankan ingest otomatis.
 
+## Isi data historis (backfill)
+
+```bash
+# Hotspot N hari ke belakang (maks. 30; dipecah per 5 hari sesuai batas API FIRMS)
+curl -H "Authorization: Bearer $CRON_SECRET" "localhost:4000/api/cron/hotspots?days=10"
+
+# PM2.5 per jam, bertahap per 6 stasiun aktif; ulangi dengan skip=<next> sampai "next": null
+curl -H "Authorization: Bearer $CRON_SECRET" "localhost:4000/api/cron/air?backfill_days=14&skip=0&take=6"
+```
+
 ## Catatan metode (penting untuk paper)
+
+- **Model prediksi:** regresi ridge autoregresif pada log(1+PM2.5) per stasiun. Fitur: lag 1/2/3/6/12/24 jam, jam-dalam-hari (sin/cos),
+  log jumlah hotspot 24 jam dalam radius 100 km. Prediksi multi-langkah rekursif; fitur hotspot ditahan di nilai terakhir.
+  Pembanding: persistence. Evaluasi: backtest kronologis 75/25, MAE pada horizon 1/6/24 jam. Hasilnya campuran per stasiun,
+  jangan klaim model selalu lebih baik. Belum memakai prakiraan angin/cuaca. Butuh ≥72 jam data kontigu per stasiun.
+- **Hotspot di sekitar stasiun** memakai jarak lingkaran besar (haversine) dari hotspot 24 jam terakhir, bukan jalur angin.
+- **Angin** adalah grid kasar 3° (Open-Meteo, saat ini), bukan model dispersi; panah menunjuk arah tujuan angin.
 
 - **ISPU adalah estimasi.** Dihitung dari bacaan PM2.5 terbaru per jam memakai breakpoint Permen LHK P.14/2020,
   bukan rata-rata 24 jam resmi. Sebut ini sebagai keterbatasan.

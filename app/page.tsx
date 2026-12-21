@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useState } from "react";
 import Chat from "@/components/Chat";
+import ForecastPanel from "@/components/ForecastPanel";
 import SearchBox from "@/components/SearchBox";
 import TrendChart from "@/components/TrendChart";
 import type { FlyTarget, StationRef } from "@/components/Map";
@@ -14,9 +15,11 @@ export default function Home() {
   const [hotspots, setHotspots] = useState(true);
   const [stations, setStations] = useState(true);
   const [boundaries, setBoundaries] = useState(false);
+  const [wind, setWind] = useState(false);
   const [hours, setHours] = useState(24);
   const [flyTo, setFlyTo] = useState<FlyTarget | null>(null);
   const [trend, setTrend] = useState<StationRef | null>(null);
+  const [tab, setTab] = useState<"chat" | "forecast">("chat");
 
   return (
     <div className="flex h-screen flex-col md:flex-row">
@@ -25,6 +28,7 @@ export default function Home() {
           showHotspots={hotspots}
           showStations={stations}
           showBoundaries={boundaries}
+          showWind={wind}
           hours={hours}
           flyTo={flyTo}
           onSelectStation={setTrend}
@@ -73,6 +77,10 @@ export default function Home() {
             />
             Batas provinsi
           </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={wind} onChange={(e) => setWind(e.target.checked)} />
+            Arah angin (Open-Meteo)
+          </label>
           <div className="border-t pt-2">
             <p className="mb-1 font-medium">ISPU (estimasi)</p>
             {ISPU_CATEGORIES.map((c) => (
@@ -94,11 +102,30 @@ export default function Home() {
       </main>
 
       <aside className="h-1/2 w-full border-t border-zinc-200 bg-white text-zinc-900 md:h-full md:w-96 md:border-l md:border-t-0">
-        <div className="border-b border-zinc-200 px-3 py-2 text-sm font-semibold">
-          Asisten AI
+        <div role="tablist" className="flex border-b border-zinc-200 text-sm font-semibold">
+          {([["chat", "Asisten AI"], ["forecast", "Prediksi PM2.5"]] as const).map(([k, label]) => (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={tab === k}
+              onClick={() => setTab(k)}
+              className={`flex-1 px-3 py-2 ${tab === k ? "border-b-2 border-blue-600 text-blue-700" : "text-zinc-700 hover:bg-zinc-50"}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="h-[calc(100%-2.5rem)]">
+        {/* kedua tab tetap ter-mount agar riwayat chat tidak hilang saat berpindah tab */}
+        <div className={`h-[calc(100%-2.5rem)] ${tab === "chat" ? "" : "hidden"}`}>
           <Chat onFocus={(t) => setFlyTo({ ...t, nonce: Date.now() })} />
+        </div>
+        <div className={`h-[calc(100%-2.5rem)] ${tab === "forecast" ? "" : "hidden"}`}>
+          <ForecastPanel
+            onPick={(st) => {
+              setFlyTo({ lng: st.lng, lat: st.lat, zoom: 10, nonce: Date.now() });
+              setTrend({ id: st.id, name: st.name });
+            }}
+          />
         </div>
       </aside>
     </div>
