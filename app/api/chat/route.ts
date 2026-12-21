@@ -10,6 +10,7 @@ import {
 } from "ai";
 import { z } from "zod";
 import { getAreaSummary } from "@/lib/data";
+import { geocodeArea } from "@/lib/geocode";
 import { categoryByKey, ISPU_CATEGORIES } from "@/lib/ispu";
 
 const SYSTEM = `Kamu adalah asisten platform pemantauan karhutla dan kualitas udara di Indonesia.
@@ -20,6 +21,8 @@ Aturan:
 - Selalu sebut sumber (hotspot: NASA FIRMS VIIRS; kualitas udara: OpenAQ, ISPU adalah estimasi dari PM2.5) dan jendela waktunya.
 - Hotspot adalah titik anomali panas dari satelit, bukan kepastian kebakaran. Jelaskan ini bila relevan.
 - Saran kesehatan hanya dari tool get_health_advice, tambahkan bahwa ini panduan umum, bukan diagnosis medis.
+- Setelah get_area_summary dipanggil, peta di sebelah kiri otomatis diarahkan ke wilayah itu. Sebutkan hal ini singkat ("peta sudah diarahkan ke ...") bila field map terisi.
+- Jawab terstruktur: kondisi udara (PM2.5, ISPU, kategori per stasiun), jumlah hotspot dan kabupaten terbanyak, lalu saran kesehatan.
 - Jika pertanyaan di luar topik karhutla/kualitas udara, tolak dengan sopan.`;
 
 export async function POST(req: Request) {
@@ -38,7 +41,11 @@ export async function POST(req: Request) {
           area: z.string().describe("Nama provinsi atau kabupaten/kota, mis. 'Kalimantan Tengah' atau 'Palangka Raya'"),
           hours: z.number().int().min(1).max(168).default(24).describe("Jendela waktu hotspot dalam jam"),
         }),
-        execute: async ({ area, hours }) => getAreaSummary(area, hours),
+        execute: async ({ area, hours }) => {
+          const [summary, map] = await Promise.all([getAreaSummary(area, hours), geocodeArea(area)]);
+          // `map` dipakai UI untuk mengarahkan peta ke wilayah yang dibahas.
+          return { ...summary, map };
+        },
       }),
       get_health_advice: tool({
         description: "Rekomendasi kesehatan baku untuk satu kategori ISPU.",

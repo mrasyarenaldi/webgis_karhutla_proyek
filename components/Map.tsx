@@ -5,7 +5,17 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useRef } from "react";
 import { ISPU_CATEGORIES, categoryByKey, ispuCategory } from "@/lib/ispu";
 
-type Props = { showHotspots: boolean; showStations: boolean };
+export type FlyTarget = { lng: number; lat: number; zoom?: number; nonce: number };
+export type StationRef = { id: number; name: string };
+
+type Props = {
+  showHotspots: boolean;
+  showStations: boolean;
+  showBoundaries: boolean;
+  hours: number;
+  flyTo: FlyTarget | null;
+  onSelectStation: (s: StationRef) => void;
+};
 
 // Worker disajikan dari /public (disalin oleh predev/prebuild): bundler Turbopack gagal memuat worker bawaan.
 maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
@@ -13,9 +23,17 @@ maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
 const REFRESH_MS = 5 * 60 * 1000;
 const esc = (s: unknown) => String(s ?? "-").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export default function Map({ showHotspots, showStations }: Props) {
+export default function Map({ showHotspots, showStations, showBoundaries, hours, flyTo, onSelectStation }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const hoursRef = useRef(hours);
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
+  const visRef = useRef({ hotspots: showHotspots, stations: showStations, admin: showBoundaries });
+  const applyVis = useRef<() => void>(() => {});
+  const selectRef = useRef(onSelectStation);
+  useEffect(() => {
+    selectRef.current = onSelectStation;
+  });
 
   useEffect(() => {
     if (!el.current) return;
@@ -41,17 +59,37 @@ export default function Map({ showHotspots, showStations }: Props) {
 
     const load = async () => {
       const [h, s] = await Promise.all([
-        fetch("/api/hotspots?hours=24").then((r) => r.json()),
+        fetch(`/api/hotspots?hours=${hoursRef.current}`).then((r) => r.json()),
         fetch("/api/stations").then((r) => r.json()),
       ]);
       (map.getSource("hotspots") as maplibregl.GeoJSONSource | undefined)?.setData(h);
       (map.getSource("stations") as maplibregl.GeoJSONSource | undefined)?.setData(s);
     };
 
+    reloadRef.current = load;
+    applyVis.current = () => {
+      for (const [id, on] of Object.entries(visRef.current)) {
+        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+      }
+    };
+
     map.on("load", () => {
       const empty = { type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection;
       map.addSource("hotspots", { type: "geojson", data: empty });
       map.addSource("stations", { type: "geojson", data: empty });
+      map.addSource("admin", { type: "geojson", data: empty });
+
+      map.addLayer({
+        id: "admin",
+        type: "line",
+        source: "admin",
+        layout: { visibility: "none" },
+        paint: { "line-color": "#334155", "line-width": 1, "line-dasharray": [3, 2] },
+      });
+      fetch("/api/admin?level=provinsi")
+        .then((r) => r.json())
+        .then((d) => (map.getSource("admin") as maplibregl.GeoJSONSource | undefined)?.setData(d))
+        .catch(console.error);
 
       map.addLayer({
         id: "hotspots",
@@ -109,7 +147,7 @@ export default function Map({ showHotspots, showStations }: Props) {
         if (!f) return;
         const p = f.properties as Record<string, unknown>;
         const cat = categoryByKey(String(p.category)) ?? ispuCategory(Number(p.ispu));
-        new maplibregl.Popup()
+        const popup = new maplibregl.Popup()
           .setLngLat((f.geometry as GeoJSON.Point).coordinates as [number, number])
           .setHTML(
             `<strong>${esc(p.name)}</strong><br/>
@@ -117,9 +155,14 @@ export default function Map({ showHotspots, showStations }: Props) {
              PM2.5: <strong>${esc(p.pm25)}</strong> µg/m³<br/>
              ISPU (estimasi): <strong>${esc(p.ispu)}</strong> — ${esc(cat.label)}<br/>
              <small>${esc(cat.advice)}</small><br/>
-             <small>Diukur: ${esc(new Date(String(p.measured_at)).toLocaleString("id-ID"))}</small>`,
+             <small>Diukur: ${esc(new Date(String(p.measured_at)).toLocaleString("id-ID"))}</small><br/>
+             <button type="button" data-trend style="margin-top:6px;padding:2px 8px;border:1px solid #2563eb;border-radius:4px;color:#2563eb">Lihat tren PM2.5</button>`,
           )
           .addTo(map);
+        popup
+          .getElement()
+          ?.querySelector("[data-trend]")
+          ?.addEventListener("click", () => selectRef.current({ id: Number(p.id), name: String(p.name) }));
       });
 
       for (const id of ["hotspots", "stations"]) {
@@ -127,6 +170,7 @@ export default function Map({ showHotspots, showStations }: Props) {
         map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
       }
 
+      applyVis.current();
       load().catch(console.error);
     });
 
@@ -138,11 +182,18 @@ export default function Map({ showHotspots, showStations }: Props) {
   }, []);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-    map.setLayoutProperty("hotspots", "visibility", showHotspots ? "visible" : "none");
-    map.setLayoutProperty("stations", "visibility", showStations ? "visible" : "none");
-  }, [showHotspots, showStations]);
+    visRef.current = { hotspots: showHotspots, stations: showStations, admin: showBoundaries };
+    applyVis.current();
+  }, [showHotspots, showStations, showBoundaries]);
+
+  useEffect(() => {
+    hoursRef.current = hours;
+    reloadRef.current().catch(console.error);
+  }, [hours]);
+
+  useEffect(() => {
+    if (flyTo) mapRef.current?.flyTo({ center: [flyTo.lng, flyTo.lat], zoom: flyTo.zoom ?? 9 });
+  }, [flyTo]);
 
   return <div ref={el} className="h-full w-full" />;
 }

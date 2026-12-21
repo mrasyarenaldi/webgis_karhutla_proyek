@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "predev": "node -e \"require('fs').copyFileSync('node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs','public/maplibre-gl-worker.mjs')\"",
-    "dev": "next dev",
+    "dev": "next dev -p 4000",
     "prebuild": "node -e \"require('fs').copyFileSync('node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs','public/maplibre-gl-worker.mjs')\"",
     "build": "next build",
     "start": "next start",
