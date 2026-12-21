@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ispuCategory, pm25ToIspu } from "@/lib/ispu";
+import { Segmented } from "./ui";
 
 export type ForecastPick = { id: number; name: string; lng: number; lat: number };
 
@@ -44,25 +45,20 @@ export default function ForecastPanel({ onPick }: { onPick: (s: ForecastPick) =>
     .sort((a, b) => b[h.key] - a[h.key]);
 
   return (
-    <div className="flex h-full flex-col text-sm text-zinc-900">
-      <div className="space-y-2 border-b border-zinc-200 p-3">
-        <p className="text-zinc-800">
-          Prediksi PM2.5 per stasiun. Urut dari yang <strong>diperkirakan paling pekat</strong>. Klik baris untuk melihat
-          lokasi di peta dan grafik detailnya.
+    <div className="flex h-full flex-col text-sm text-ink">
+      <div className="space-y-2 border-b border-line p-3">
+        <p className="text-slate-soft">
+          Prediksi PM2.5 per stasiun. Urut dari yang <strong className="text-ink">diperkirakan paling pekat</strong>. Klik baris untuk melihat lokasi di peta dan grafik detailnya.
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1">
-            Horizon
-            <select
-              className="rounded border border-zinc-400 px-1"
+          <div className="w-56">
+            <Segmented
+              label="Horizon prediksi"
               value={h.h}
-              onChange={(e) => setH(HORIZONS.find((x) => x.h === Number(e.target.value))!)}
-            >
-              {HORIZONS.map((x) => (
-                <option key={x.h} value={x.h}>{x.label}</option>
-              ))}
-            </select>
-          </label>
+              options={HORIZONS.map((x) => ({ value: x.h, label: x.label }))}
+              onChange={(v) => setH(HORIZONS.find((x) => x.h === v)!)}
+            />
+          </div>
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={idOnly} onChange={(e) => setIdOnly(e.target.checked)} />
             Hanya Indonesia
@@ -72,11 +68,16 @@ export default function ForecastPanel({ onPick }: { onPick: (s: ForecastPick) =>
 
       <div className="flex-1 overflow-y-auto">
         {!data ? (
-          <p className="p-3 text-zinc-700">Menghitung prediksi untuk semua stasiun… (bisa 10–30 detik)</p>
+          <div className="space-y-2 p-3" aria-label="Menghitung prediksi">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="h-12 animate-pulse rounded-lg bg-mist" style={{ animationDelay: `${i * 80}ms` }} />
+            ))}
+            <p className="text-xs text-slate-soft">Menghitung prediksi untuk semua stasiun, bisa sampai 30 detik.</p>
+          </div>
         ) : data.error ? (
           <p className="p-3 text-red-700">Gagal memuat: {data.error}</p>
         ) : list.length === 0 ? (
-          <p className="p-3 text-zinc-700">Belum ada stasiun dengan data cukup (minimal 72 jam kontigu).</p>
+          <p className="p-3 text-slate-soft">Belum ada stasiun dengan data cukup (minimal 72 jam kontigu).</p>
         ) : (
           <ul>
             {list.map((s) => {
@@ -85,15 +86,15 @@ export default function ForecastPanel({ onPick }: { onPick: (s: ForecastPick) =>
                 <li key={s.id}>
                   <button
                     onClick={() => onPick({ id: s.id, name: s.name, lng: s.lng, lat: s.lat })}
-                    className="block w-full border-b border-zinc-100 px-3 py-2 text-left hover:bg-zinc-50"
+                    className="block w-full border-b border-mist px-3 py-2 text-left transition-colors hover:bg-air-soft"
                   >
                     <div className="flex items-center gap-2">
                       <Dot pm25={s[h.key]} />
                       <span className="flex-1 truncate font-medium">{s.name}</span>
                       <span className="font-semibold">{s[h.key].toFixed(1)}</span>
-                      <span className="text-xs text-zinc-700">µg/m³</span>
+                      <span className="text-xs text-slate-soft">µg/m³</span>
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2 pl-5 text-xs text-zinc-700">
+                    <div className="mt-0.5 flex items-center gap-2 pl-5 text-xs text-slate-soft">
                       <span className="flex-1 truncate">{s.kabupaten ?? s.provinsi ?? "luar Indonesia"}</span>
                       <span>
                         sekarang {s.now.toFixed(1)} → {s[h.key].toFixed(1)}{" "}
@@ -111,7 +112,7 @@ export default function ForecastPanel({ onPick }: { onPick: (s: ForecastPick) =>
       </div>
 
       {data && !data.error && (
-        <p className="border-t border-zinc-200 p-2 text-xs text-zinc-700">
+        <p className="border-t border-line p-2 text-xs text-slate-soft">
           {list.length} stasiun ditampilkan ({data.skipped} dilewati: data &lt; 72 jam). Badge &ldquo;kurang andal&rdquo; =
           pada backtest model tidak mengalahkan baseline di horizon itu. Ini perkiraan statistik, bukan peringatan resmi.
         </p>

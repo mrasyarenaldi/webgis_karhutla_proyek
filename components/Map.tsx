@@ -3,10 +3,16 @@
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useRef } from "react";
-import { ISPU_CATEGORIES, categoryByKey, ispuCategory } from "@/lib/ispu";
+import { ISPU_CATEGORIES } from "@/lib/ispu";
 
 export type FlyTarget = { lng: number; lat: number; zoom?: number; nonce: number };
-export type StationRef = { id: number; name: string };
+export type Selection = {
+  kind: "station" | "hotspot";
+  props: Record<string, unknown>;
+  lng: number;
+  lat: number;
+};
+export type MapData = { hotspots: GeoJSON.FeatureCollection; stations: GeoJSON.FeatureCollection };
 
 type Props = {
   showHotspots: boolean;
@@ -14,34 +20,60 @@ type Props = {
   showBoundaries: boolean;
   showWind: boolean;
   hours: number;
+  /** Satu boolean per kategori ISPU (urutan ISPU_CATEGORIES); false = stasiun kategori itu disembunyikan. */
+  ispuActive: boolean[];
   flyTo: FlyTarget | null;
-  onSelectStation: (s: StationRef) => void;
+  selected: { lng: number; lat: number } | null;
+  onSelect: (s: Selection | null) => void;
+  onData: (d: MapData) => void;
 };
 
 // Worker disajikan dari /public (disalin oleh predev/prebuild): bundler Turbopack gagal memuat worker bawaan.
 maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
 
 const REFRESH_MS = 5 * 60 * 1000;
+const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 const esc = (s: unknown) => String(s ?? "-").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export default function Map({ showHotspots, showStations, showBoundaries, showWind, hours, flyTo, onSelectStation }: Props) {
+const LAYERS_OF = {
+  hotspots: ["hotspots-pulse", "hotspots"],
+  stations: ["stations"],
+  boundaries: ["admin"],
+  wind: ["wind"],
+} as const;
+
+const CONF_COLOR: maplibregl.ExpressionSpecification = ["match", ["get", "confidence"], "h", "#d62828", "n", "#f77f00", "#fcbf49"];
+
+export default function Map({
+  showHotspots, showStations, showBoundaries, showWind, hours, ispuActive, flyTo, selected, onSelect, onData,
+}: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const hoursRef = useRef(hours);
   const reloadRef = useRef<() => Promise<void>>(async () => {});
-  const visRef = useRef({ hotspots: showHotspots, stations: showStations, admin: showBoundaries, wind: showWind });
+  const selectRef = useRef(onSelect);
+  const dataRef = useRef(onData);
+  const visRef = useRef({ hotspots: showHotspots, stations: showStations, boundaries: showBoundaries, wind: showWind });
+  const ispuRef = useRef(ispuActive);
+  const selectedRef = useRef(selected);
   const applyVis = useRef<() => void>(() => {});
-  const selectRef = useRef(onSelectStation);
+  const applyIspu = useRef<() => void>(() => {});
+  const applySelected = useRef<() => void>(() => {});
+
   useEffect(() => {
-    selectRef.current = onSelectStation;
+    selectRef.current = onSelect;
+    dataRef.current = onData;
   });
 
   useEffect(() => {
     if (!el.current) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
     const map = new maplibregl.Map({
       container: el.current,
-      center: [113.9, -1.7], // Kalimantan
+      center: [113.9, -1.7],
       zoom: 4.5,
+      attributionControl: { compact: true },
       style: {
         version: 8,
         sources: {
@@ -52,44 +84,79 @@ export default function Map({ showHotspots, showStations, showBoundaries, showWi
             attribution: "© OpenStreetMap contributors",
           },
         },
-        layers: [{ id: "osm", type: "raster", source: "osm" }],
+        // Basemap didesaturasi agar warna data (hotspot, ISPU) menjadi yang paling menonjol
+        layers: [
+          {
+            id: "osm",
+            type: "raster",
+            source: "osm",
+            paint: { "raster-saturation": -0.8, "raster-contrast": -0.12, "raster-brightness-min": 0.06 },
+          },
+        ],
       },
     });
     mapRef.current = map;
-    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+
+    // Peta ikut menyesuaikan saat laci samping dibuka/ditutup
+    const ro = new ResizeObserver(() => map.resize());
+    ro.observe(el.current);
 
     const load = async () => {
       const [h, s] = await Promise.all([
         fetch(`/api/hotspots?hours=${hoursRef.current}`).then((r) => r.json()),
         fetch("/api/stations").then((r) => r.json()),
       ]);
-      (map.getSource("hotspots") as maplibregl.GeoJSONSource | undefined)?.setData(h);
-      (map.getSource("stations") as maplibregl.GeoJSONSource | undefined)?.setData(s);
+      if (h?.features && s?.features) {
+        (map.getSource("hotspots") as maplibregl.GeoJSONSource | undefined)?.setData(h);
+        (map.getSource("stations") as maplibregl.GeoJSONSource | undefined)?.setData(s);
+        dataRef.current({ hotspots: h, stations: s });
+      }
       fetch("/api/wind")
         .then((r) => r.json())
         .then((w) => w.features && (map.getSource("wind") as maplibregl.GeoJSONSource | undefined)?.setData(w))
         .catch(console.error);
     };
-
     reloadRef.current = load;
+
     applyVis.current = () => {
-      for (const [id, on] of Object.entries(visRef.current)) {
-        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+      for (const [key, ids] of Object.entries(LAYERS_OF)) {
+        const on = visRef.current[key as keyof typeof LAYERS_OF];
+        for (const id of ids) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
       }
     };
+    applyIspu.current = () => {
+      if (!map.getLayer("stations")) return;
+      const on = ispuRef.current;
+      if (on.every(Boolean)) return map.setFilter("stations", null);
+      const parts = ISPU_CATEGORIES.filter((_, i) => on[i]).map(
+        (c) => ["all", [">=", ["get", "ispu"], c.min], ["<=", ["get", "ispu"], c.max]] as maplibregl.ExpressionSpecification,
+      );
+      map.setFilter("stations", parts.length ? ["any", ...parts] : ["==", ["get", "ispu"], -1]);
+    };
+    applySelected.current = () => {
+      const s = selectedRef.current;
+      (map.getSource("selected") as maplibregl.GeoJSONSource | undefined)?.setData(
+        s ? { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [s.lng, s.lat] } } : EMPTY,
+      );
+    };
+
+    const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14, className: "tip" });
+    let tipKey = "";
+    const visibleLayers = (ids: string[]) => ids.filter((i) => map.getLayer(i));
 
     map.on("load", () => {
-      const empty = { type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection;
-      map.addSource("hotspots", { type: "geojson", data: empty });
-      map.addSource("stations", { type: "geojson", data: empty });
-      map.addSource("admin", { type: "geojson", data: empty });
-      map.addSource("wind", { type: "geojson", data: empty });
+      map.addSource("hotspots", { type: "geojson", data: EMPTY });
+      map.addSource("stations", { type: "geojson", data: EMPTY });
+      map.addSource("admin", { type: "geojson", data: EMPTY });
+      map.addSource("wind", { type: "geojson", data: EMPTY });
+      map.addSource("selected", { type: "geojson", data: EMPTY });
 
-      // Ikon panah (menunjuk ke utara; diputar sesuai arah tujuan angin)
+      // Ikon panah angin (menunjuk utara; diputar sesuai arah tujuan)
       const c = document.createElement("canvas");
       c.width = c.height = 48;
       const g = c.getContext("2d")!;
-      g.fillStyle = "#1d4ed8";
+      g.fillStyle = "#0f6e8c";
       g.strokeStyle = "#fff";
       g.lineWidth = 3;
       g.beginPath();
@@ -107,7 +174,7 @@ export default function Map({ showHotspots, showStations, showBoundaries, showWi
       });
       fetch("/api/admin?level=provinsi")
         .then((r) => r.json())
-        .then((d) => (map.getSource("admin") as maplibregl.GeoJSONSource | undefined)?.setData(d))
+        .then((d) => d.features && (map.getSource("admin") as maplibregl.GeoJSONSource | undefined)?.setData(d))
         .catch(console.error);
 
       map.addLayer({
@@ -125,19 +192,30 @@ export default function Map({ showHotspots, showStations, showBoundaries, showWi
         paint: { "icon-opacity": 0.8 },
       });
 
+      // Denyut hanya untuk hotspot confidence tinggi: satu-satunya gerak otomatis di peta
+      map.addLayer({
+        id: "hotspots-pulse",
+        type: "circle",
+        source: "hotspots",
+        filter: ["==", ["get", "confidence"], "h"],
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 5, 10, 13],
+          "circle-color": "#d62828",
+          "circle-opacity": reduceMotion ? 0.2 : 0.4,
+          "circle-blur": 0.4,
+        },
+      });
+
       map.addLayer({
         id: "hotspots",
         type: "circle",
         source: "hotspots",
         paint: {
           "circle-radius": ["interpolate", ["linear"], ["zoom"], 4, 3, 10, 8],
-          "circle-color": [
-            "match", ["get", "confidence"],
-            "h", "#d62828", "n", "#f77f00", "#fcbf49",
-          ],
+          "circle-color": CONF_COLOR,
           "circle-stroke-width": 1,
           "circle-stroke-color": "#fff",
-          "circle-opacity": 0.85,
+          "circle-opacity": 0.9,
         },
       });
 
@@ -155,56 +233,48 @@ export default function Map({ showHotspots, showStations, showBoundaries, showWi
             201, ISPU_CATEGORIES[3].color,
             301, ISPU_CATEGORIES[4].color,
           ],
-          "circle-stroke-width": 2,
-          "circle-stroke-color": "#111",
+          "circle-stroke-width": 2.5,
+          "circle-stroke-color": "#fff",
         },
       });
 
-      map.on("click", "hotspots", (e) => {
-        const f = e.features?.[0];
-        if (!f) return;
-        const p = f.properties as Record<string, unknown>;
-        new maplibregl.Popup()
-          .setLngLat((f.geometry as GeoJSON.Point).coordinates as [number, number])
-          .setHTML(
-            `<strong>Hotspot</strong><br/>
-             Wilayah: ${esc(p.kabupaten)}, ${esc(p.provinsi)}<br/>
-             Waktu: ${esc(new Date(String(p.acq_at)).toLocaleString("id-ID"))}<br/>
-             Confidence: ${esc(p.confidence)} · FRP: ${esc(p.frp)} MW<br/>
-             Satelit: ${esc(p.satellite)}`,
-          )
-          .addTo(map);
+      map.addLayer({
+        id: "selected-ring",
+        type: "circle",
+        source: "selected",
+        paint: {
+          "circle-radius": 18,
+          "circle-color": "rgba(15,110,140,0.12)",
+          "circle-stroke-color": "#0f6e8c",
+          "circle-stroke-width": 3,
+        },
       });
 
-      map.on("click", "stations", (e) => {
-        const f = e.features?.[0];
-        if (!f) return;
-        const p = f.properties as Record<string, unknown>;
-        const cat = categoryByKey(String(p.category)) ?? ispuCategory(Number(p.ispu));
-        const popup = new maplibregl.Popup()
-          .setLngLat((f.geometry as GeoJSON.Point).coordinates as [number, number])
-          .setHTML(
-            `<strong>${esc(p.name)}</strong><br/>
-             Wilayah: ${esc(p.kabupaten)}, ${esc(p.provinsi)}<br/>
-             PM2.5: <strong>${esc(p.pm25)}</strong> µg/m³<br/>
-             ISPU (estimasi): <strong>${esc(p.ispu)}</strong> — ${esc(cat.label)}<br/>
-             <small>${esc(cat.advice)}</small><br/>
-             Hotspot 24 jam: <strong>${esc(p.hotspots_50km)}</strong> dalam 50 km, <strong>${esc(p.hotspots_100km)}</strong> dalam 100 km${
-               p.nearest_hotspot_km == null ? "" : ` (terdekat ${esc(p.nearest_hotspot_km)} km)`
-             }<br/>
-             <small>Diukur: ${esc(new Date(String(p.measured_at)).toLocaleString("id-ID"))}</small><br/>
-             <button type="button" data-trend style="margin-top:6px;padding:2px 8px;border:1px solid #2563eb;border-radius:4px;color:#2563eb">Lihat tren PM2.5</button>`,
-          )
-          .addTo(map);
-        popup
-          .getElement()
-          ?.querySelector("[data-trend]")
-          ?.addEventListener("click", () => selectRef.current({ id: Number(p.id), name: String(p.name) }));
-      });
+      applyVis.current();
+      applyIspu.current();
+      applySelected.current();
+      load().catch(console.error);
+    });
 
-      map.on("click", "wind", (e) => {
-        const p = e.features?.[0]?.properties as Record<string, unknown> | undefined;
-        if (!p) return;
+    // ── Interaksi ──
+    map.on("click", (e) => {
+      const at = (ids: string[]) => map.queryRenderedFeatures(e.point, { layers: visibleLayers(ids) })[0];
+      const st = at(["stations"]);
+      const hs = st ? undefined : at(["hotspots"]);
+      const wd = st || hs ? undefined : at(["wind"]);
+      const hit = st ?? hs;
+      if (hit) {
+        const [lng, lat] = (hit.geometry as GeoJSON.Point).coordinates;
+        selectRef.current({
+          kind: st ? "station" : "hotspot",
+          props: (hit.properties ?? {}) as Record<string, unknown>,
+          lng,
+          lat,
+        });
+        return;
+      }
+      if (wd) {
+        const p = wd.properties as Record<string, unknown>;
         new maplibregl.Popup()
           .setLngLat(e.lngLat)
           .setHTML(
@@ -213,28 +283,79 @@ export default function Map({ showHotspots, showStations, showBoundaries, showWi
              <small>Sumber: Open-Meteo</small>`,
           )
           .addTo(map);
-      });
-
-      for (const id of ["hotspots", "stations", "wind"]) {
-        map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
-        map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
+        return;
       }
-
-      applyVis.current();
-      load().catch(console.error);
+      selectRef.current(null);
     });
+
+    map.on("mousemove", (e) => {
+      const f = map.queryRenderedFeatures(e.point, { layers: visibleLayers(["stations", "hotspots"]) })[0];
+      map.getCanvas().style.cursor = f ? "pointer" : "";
+      if (!f) {
+        if (tipKey) tip.remove();
+        tipKey = "";
+        return;
+      }
+      const [lng, lat] = (f.geometry as GeoJSON.Point).coordinates;
+      const key = `${f.layer.id}:${lng},${lat}`;
+      if (key === tipKey) return;
+      tipKey = key;
+      const p = f.properties as Record<string, unknown>;
+      const html =
+        f.layer.id === "stations"
+          ? `${esc(p.name)} · PM2.5 <strong>${esc(p.pm25)}</strong>`
+          : `Hotspot · ${esc(p.kabupaten ?? p.provinsi ?? "wilayah tak diketahui")}`;
+      tip.setLngLat([lng, lat]).setHTML(html).addTo(map);
+    });
+    map.on("mouseout", () => {
+      tip.remove();
+      tipKey = "";
+    });
+
+    // ── Animasi denyut (±20 fps, berhenti otomatis di tab latar belakang) ──
+    let raf = 0;
+    let last = 0;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (now - last < 50 || !map.getLayer("selected-ring")) return;
+      last = now;
+      const t = (now % 2400) / 2400;
+      if (visRef.current.hotspots && map.getLayer("hotspots-pulse")) {
+        const k = 1 + 1.8 * t;
+        map.setPaintProperty("hotspots-pulse", "circle-radius", ["interpolate", ["linear"], ["zoom"], 4, 4 * k, 10, 9 * k]);
+        map.setPaintProperty("hotspots-pulse", "circle-opacity", 0.5 * (1 - t));
+      }
+      if (selectedRef.current) {
+        map.setPaintProperty("selected-ring", "circle-radius", 16 + 8 * t);
+        map.setPaintProperty("selected-ring", "circle-stroke-opacity", 1 - 0.6 * t);
+      }
+    };
+    if (!reduceMotion) raf = requestAnimationFrame(tick);
 
     const timer = setInterval(() => load().catch(console.error), REFRESH_MS);
     return () => {
+      cancelAnimationFrame(raf);
       clearInterval(timer);
+      ro.disconnect();
+      tip.remove();
       map.remove();
     };
   }, []);
 
   useEffect(() => {
-    visRef.current = { hotspots: showHotspots, stations: showStations, admin: showBoundaries, wind: showWind };
+    visRef.current = { hotspots: showHotspots, stations: showStations, boundaries: showBoundaries, wind: showWind };
     applyVis.current();
   }, [showHotspots, showStations, showBoundaries, showWind]);
+
+  useEffect(() => {
+    ispuRef.current = ispuActive;
+    applyIspu.current();
+  }, [ispuActive]);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+    applySelected.current();
+  }, [selected]);
 
   useEffect(() => {
     hoursRef.current = hours;
@@ -242,7 +363,7 @@ export default function Map({ showHotspots, showStations, showBoundaries, showWi
   }, [hours]);
 
   useEffect(() => {
-    if (flyTo) mapRef.current?.flyTo({ center: [flyTo.lng, flyTo.lat], zoom: flyTo.zoom ?? 9 });
+    if (flyTo) mapRef.current?.flyTo({ center: [flyTo.lng, flyTo.lat], zoom: flyTo.zoom ?? 9, essential: true });
   }, [flyTo]);
 
   return <div ref={el} className="h-full w-full" />;
