@@ -1,4 +1,4 @@
-import { anthropic } from "@ai-sdk/anthropic";
+import { google } from "@ai-sdk/google";
 import {
   convertToModelMessages,
   createUIMessageStreamResponse,
@@ -29,7 +29,7 @@ export async function POST(req: Request) {
   const { messages }: { messages: UIMessage[] } = await req.json();
 
   const result = streamText({
-    model: anthropic("claude-sonnet-5-5"),
+    model: google(process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite"),
     system: SYSTEM,
     messages: await convertToModelMessages(messages),
     stopWhen: isStepCount(5),

@@ -18,12 +18,12 @@ Ditunda (tulis sebagai pengembangan lanjutan di paper): model prediksi sendiri, 
 
 ## Stack
 
-Next.js 16 (App Router) · MapLibre GL · Supabase (PostgreSQL + PostGIS) · Vercel AI SDK + Claude · GitHub Actions (penjadwal ingest).
+Next.js 16 (App Router) · MapLibre GL · Supabase (PostgreSQL + PostGIS) · Vercel AI SDK + Gemini · GitHub Actions (penjadwal ingest).
 
 ```
 GitHub Actions (tiap 30 menit) → /api/cron/hotspots, /api/cron/air → Supabase PostGIS
 Browser → /api/hotspots, /api/stations → MapLibre
-Browser → /api/chat → Claude → tool → Supabase (area_summary)
+Browser → /api/chat → Gemini → tool → Supabase (area_summary)
 ```
 
 ## Setup
